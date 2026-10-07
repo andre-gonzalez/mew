@@ -740,6 +740,12 @@ keyboard_handle_modifiers(void *data, struct wl_keyboard *wl_keyboard,
 		uint32_t serial, uint32_t mods_depressed,
 		uint32_t mods_latched, uint32_t mods_locked, uint32_t group)
 {
+	/* 'modifiers' event may handle before 'keymap' event,
+	 * but kbd.xkb_state needs 'keymap' event to get,
+	 * so check the state and skip it when NULL. */
+	if (!kbd.xkb_state)
+		return;
+
 	xkb_state_update_mask(kbd.xkb_state,
 		mods_depressed, mods_latched, mods_locked, 0, 0, group);
 	kbd.ctrl = xkb_state_mod_name_is_active(kbd.xkb_state,
