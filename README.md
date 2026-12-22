@@ -1,3 +1,19 @@
+# mew, my build
+
+This is my build of [mew](https://codeberg.org/sewn/mew), dmenu for Wayland. It
+replaces my build of dmenu, so it takes the same options. Changes:
+
+- Fuzzy match with colored characters (`-F` turns it off), and case-insensitive
+  match by default (`-s` turns it off).
+- `-f` opens the menu before it reads stdin, `-W` sets the width, and `-fn` sets
+  the font (`-f` in the original).
+- Ctrl+V pastes the clipboard, one line at most.
+- `mew-run` and `-e` start the program in a new session. My build of dwl gives
+  access to the menu protocol by session, so the program does not get it.
+- `config.h` is in git and has my colors.
+
+The text below is the original README.
+
 # mew
 mew is a efficient dynamic menu for Wayland, an effective port of dmenu to Wayland.
 
