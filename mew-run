@@ -1,4 +1,8 @@
 #!/bin/sh
+# Select a program from $PATH and start it.
+#
+# setsid gives the program a new session. dwl gives access to privileged
+# protocols (such as the menu) by session, so the program gets none of it.
 
 cachedir="${XDG_CACHE_HOME:-"$HOME/.cache"}"
 cache="$cachedir/mew_run"
@@ -32,4 +36,5 @@ path() {
 	fi
 }
 
-path | mew -e "$@"
+cmd=$(path | mew "$@") || exit
+[ -z "$cmd" ] || exec setsid -f "${SHELL:-/bin/sh}" -c "$cmd"
