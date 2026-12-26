@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <ctype.h>
 #include <locale.h>
+#include <math.h>
 #include <poll.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -9,6 +10,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/timerfd.h>
+#include <unistd.h>
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
 
@@ -24,12 +26,14 @@
 
 #define TEXTW(X)              (drwl_font_getwidth(drw, (X)) + lrpad)
 
-enum { SchemeNorm, SchemeSel, SchemeOut }; /* color schemes */
+enum { SchemeNorm, SchemeSel, SchemeOut, SchemeSelHighlight,
+	SchemeNormHighlight }; /* color schemes */
 
 struct item {
 	char *text;
 	struct item *left, *right;
 	int out;
+	double distance; /* of a fuzzy match */
 };
 
 static struct {
@@ -80,8 +84,10 @@ static struct wl_output *output = NULL;
 
 #include "config.h"
 
-static int (*fstrncmp)(const char *, const char *, size_t) = strncmp;
-static char *(*fstrstr)(const char *, const char *) = strstr;
+static char *cistrstr(const char *h, const char *n);
+
+static int (*fstrncmp)(const char *, const char *, size_t) = strncasecmp;
+static char *(*fstrstr)(const char *, const char *) = cistrstr;
 static int (*submit)(const char*) = puts;
 
 static void
@@ -123,6 +129,8 @@ activation_token_handle_done(void *data,
 	case -1:
 		die("fork:");
 	case 0:
+		/* dwl gives access to the session of the menu, not to other programs */
+		setsid();
 		setenv("XDG_ACTIVATION_TOKEN", token, 1);
 		execv(argv[0], argv);
 		die("execvp:");
@@ -171,7 +179,7 @@ loadfonts(void)
 	char fontattrs[12];
 
 	drwl_font_destroy(drw->font);
-	snprintf(fontattrs, sizeof(fontattrs), "dpi=%d", 96 * scale);
+	snprintf(fontattrs, sizeof(fontattrs), "dpi=%d", fontdpi * scale);
 	if (!(drwl_font_create(drw, LENGTH(fonts), fonts, fontattrs)))
 		die("no fonts could be loaded");
 
@@ -261,9 +269,45 @@ cistrstr(const char *h, const char *n)
 	return NULL;
 }
 
+/* Draw the characters of the item that match the input again, in another color */
+static void
+drawhighlights(struct item *item, int x, int y, int w)
+{
+	char c, *rune, *end, *in = text;
+	int hit, indent, rw;
+
+	if (item->out)
+		return;
+
+	drwl_setscheme(drw, colors[item == sel ? SchemeSelHighlight : SchemeNormHighlight]);
+	for (rune = item->text; *rune && *in; rune = end) {
+		for (hit = 0, end = rune; end == rune || (*end & 0xc0) == 0x80; end++)
+			if (*in && !fstrncmp(end, in, 1)) {
+				hit = 1;
+				in++;
+			}
+		if (!hit)
+			continue;
+
+		c = *rune;
+		*rune = '\0';
+		indent = TEXTW(item->text) - lrpad;
+		*rune = c;
+
+		c = *end;
+		*end = '\0';
+		rw = TEXTW(rune) - lrpad;
+		if (rw > 0 && indent + rw <= w - lrpad)
+			drwl_text(drw, x + lrpad / 2 + indent, y, rw, bh, 0, rune, 0);
+		*end = c;
+	}
+}
+
 static int
 drawitem(struct item *item, int x, int y, int w)
 {
+	int end;
+
 	if (item == sel)
 		drwl_setscheme(drw, colors[SchemeSel]);
 	else if (item->out)
@@ -271,7 +315,9 @@ drawitem(struct item *item, int x, int y, int w)
 	else
 		drwl_setscheme(drw, colors[SchemeNorm]);
 
-	return drwl_text(drw, x, y, w, bh, lrpad / 2, item->text, 0);
+	end = drwl_text(drw, x, y, w, bh, lrpad / 2, item->text, 0);
+	drawhighlights(item, x, y, w);
+	return end;
 }
 
 static void
@@ -280,7 +326,7 @@ drawmenu(void)
 	unsigned int curpos;
 	struct item *item;
 	int x = 0, y = 0, w;
-	char *censort;
+	char censort[sizeof(text)], *input = text;
 	DrwBuf *buf;
 
 	errno = 0;
@@ -299,14 +345,13 @@ drawmenu(void)
 	w = (lines > 0 || !matches) ? mw - x : inputw;
 	drwl_setscheme(drw, colors[SchemeNorm]);
 	if (passwd) {
-		censort = calloc(1, sizeof(text));
 		memset(censort, '*', strlen(text));
-		drwl_text(drw, x, 0, w, bh, lrpad / 2, censort, 0);
-		free(censort);
-	} else
-		drwl_text(drw, x, 0, w, bh, lrpad / 2, text, 0);
+		censort[strlen(text)] = '\0';
+		input = censort;
+	}
+	drwl_text(drw, x, 0, w, bh, lrpad / 2, input, 0);
 
-	curpos = TEXTW(text) - TEXTW(&text[cursor]);
+	curpos = TEXTW(input) - TEXTW(&input[cursor]);
 	if ((curpos += lrpad / 2 - 1) < w) {
 		drwl_setscheme(drw, colors[SchemeNorm]);
 		drwl_rect(drw, x + curpos, (bh - drw->font->height) / 2 + 1,
@@ -365,6 +410,44 @@ redraw()
 	wl_surface_commit(surface);
 }
 
+static int
+compare_distance(const void *a, const void *b)
+{
+	const struct item *da = *(struct item *const *)a, *db = *(struct item *const *)b;
+
+	return (da->distance > db->distance) - (da->distance < db->distance);
+}
+
+/* Match items that have the characters of the input in the same order */
+static void
+fuzzymatch(void)
+{
+	struct item *item, **found = NULL;
+	size_t i, start, len = strlen(text), n = 0, size = 0, pos;
+
+	for (item = items; item && item->text; item++) {
+		for (i = pos = start = 0; item->text[i] && pos < len; i++)
+			if (!fstrncmp(&text[pos], &item->text[i], 1) && !pos++)
+				start = i;
+		if (pos < len)
+			continue;
+		if (n == size && !(found = realloc(found, (size += 256) * sizeof(*found))))
+			die("cannot realloc %zu bytes:", size * sizeof(*found));
+		/* a match that starts late or has other characters in it is worse */
+		item->distance = len ? log(start + 2) + (double)(i - 1 - start) - (double)len : 0;
+		found[n++] = item;
+	}
+	if (len && n)
+		qsort(found, n, sizeof(*found), compare_distance);
+
+	matches = matchend = NULL;
+	for (i = 0; i < n; i++)
+		appenditem(found[i], &matches, &matchend);
+	free(found);
+	curr = sel = matches;
+	calcoffsets();
+}
+
 static void
 match(void)
 {
@@ -375,6 +458,11 @@ match(void)
 	int i, tokc = 0;
 	size_t len, textsize;
 	struct item *item, *lprefix, *lsubstr, *prefixend, *substrend;
+
+	if (fuzzy) {
+		fuzzymatch();
+		return;
+	}
 
 	strcpy(buf, text);
 	/* separate input text into tokens to be matched individually */
@@ -464,7 +552,7 @@ paste(void)
 {
 	int fds[2];
 	ssize_t n;
-	char buf[1024];
+	char buf[1024], *end;
 
 	if (!data_offer)
 		return;
@@ -481,12 +569,13 @@ paste(void)
 		n = read(fds[0], buf, sizeof(buf));
 		if (n <= 0)
 			break;
-		insert(buf, n);
+		/* the input is one line */
+		end = memchr(buf, '\n', n);
+		insert(buf, end ? end - buf : n);
+		if (end)
+			break;
 	}
 	close(fds[0]);
-
-	wl_data_offer_destroy(data_offer);
-	data_offer = NULL;
 }
 
 static void
@@ -528,8 +617,8 @@ keyboard_keypress(enum wl_keyboard_key_state state, xkb_keysym_t sym)
 			while (cursor > 0 && !strchr(worddelimiters, text[nextrune(-1)]))
 				insert(NULL, nextrune(-1) - cursor);
 			goto draw;
-		case XKB_KEY_y: /* paste selection */
-		case XKB_KEY_Y:
+		case XKB_KEY_v: /* paste selection */
+		case XKB_KEY_y:
 			paste();
 			goto draw;
 		case XKB_KEY_Left:
@@ -824,7 +913,7 @@ surface_handle_preferred_scale(void *data,
 	loadfonts();
 
 	/* the scale of the surface is only known after an initial draw, not before :( */
-	zwlr_layer_surface_v1_set_size(layer_surface, 0, mh / scale);
+	zwlr_layer_surface_v1_set_size(layer_surface, width, mh / scale);
 	redraw();
 }
 
@@ -1011,10 +1100,11 @@ setup(void)
 
 	layer_surface = zwlr_layer_shell_v1_get_layer_surface(layer_shell,
 				surface, output, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY, "mew");
-	zwlr_layer_surface_v1_set_size(layer_surface, 0, mh);
+	zwlr_layer_surface_v1_set_size(layer_surface, width, mh);
 	zwlr_layer_surface_v1_set_anchor(layer_surface, 
 		(top ? ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP : ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM ) |
-		ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+		ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
+		(width ? 0 : ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT));
 	zwlr_layer_surface_v1_set_exclusive_zone(layer_surface, -1);
 	zwlr_layer_surface_v1_set_keyboard_interactivity(layer_surface, 1);
 	zwlr_layer_surface_v1_add_listener(layer_surface, &layer_surface_listener, NULL);
@@ -1025,14 +1115,15 @@ setup(void)
 static void
 usage(void)
 {
-	die("usage: mew [-beivP] [-l lines] [-p prompt] [-f font] [-o output]\n"
-	    "           [-nb color] [-nf color] [-sb color] [-sf color]");
+	die("usage: mew [-befisvFP] [-l lines] [-p prompt] [-fn font] [-o output] [-W width]\n"
+	    "           [-nb color] [-nf color] [-sb color] [-sf color]\n"
+	    "           [-nhb color] [-nhf color] [-shb color] [-shf color]");
 }
 
 int
 main(int argc, char *argv[])
 {
-	int i;
+	int i, fast = 0;
 
 	for (i = 1; i < argc; i++) {
 		/* these options take no arguments */
@@ -1043,10 +1134,17 @@ main(int argc, char *argv[])
 			top = 0;
 		else if (!strcmp(argv[i], "-e"))
 			submit = exec_cmd;
-		else if (!strcmp(argv[i], "-i")) { 
+		else if (!strcmp(argv[i], "-f")) /* open the menu before reading stdin */
+			fast = 1;
+		else if (!strcmp(argv[i], "-i")) {
 			fstrncmp = strncasecmp;
 			fstrstr = cistrstr;
-		} else if (!strcmp(argv[i], "-P"))
+		} else if (!strcmp(argv[i], "-s")) {
+			fstrncmp = strncmp;
+			fstrstr = strstr;
+		} else if (!strcmp(argv[i], "-F"))
+			fuzzy = !fuzzy;
+		else if (!strcmp(argv[i], "-P"))
 			passwd = 1;
 		else if (i + 1 == argc)
 			usage();
@@ -1056,7 +1154,9 @@ main(int argc, char *argv[])
 			output_name = argv[++i];
 		else if (!strcmp(argv[i], "-p"))
 			prompt = argv[++i];
-		else if (!strcmp(argv[i], "-f"))
+		else if (!strcmp(argv[i], "-W"))
+			width = atoi(argv[++i]);
+		else if (!strcmp(argv[i], "-fn"))
 			fonts[0] = argv[++i];
 		else if (!strcmp(argv[i], "-nb"))
 			parse_color(&colors[SchemeNorm][ColBg], argv[++i]);
@@ -1066,16 +1166,35 @@ main(int argc, char *argv[])
 			parse_color(&colors[SchemeSel][ColBg], argv[++i]);
 		else if (!strcmp(argv[i], "-sf"))
 			parse_color(&colors[SchemeSel][ColFg], argv[++i]);
+		else if (!strcmp(argv[i], "-nhb"))
+			parse_color(&colors[SchemeNormHighlight][ColBg], argv[++i]);
+		else if (!strcmp(argv[i], "-nhf"))
+			parse_color(&colors[SchemeNormHighlight][ColFg], argv[++i]);
+		else if (!strcmp(argv[i], "-shb"))
+			parse_color(&colors[SchemeSelHighlight][ColBg], argv[++i]);
+		else if (!strcmp(argv[i], "-shf"))
+			parse_color(&colors[SchemeSelHighlight][ColFg], argv[++i]);
 		else
 			usage();
 	}
 
-	readstdin();
+	if (!fast)
+		readstdin();
 #ifdef __OpenBSD__
 	if (pledge("stdio rpath", NULL) == -1)
 		die("pledge");
 #endif
 	setup();
+	if (fast) {
+		/* map the surface: it gets the keys while stdin is not complete */
+		wl_display_roundtrip(display);
+		wl_display_roundtrip(display);
+		readstdin();
+		mh = (lines + 1) * bh;
+		zwlr_layer_surface_v1_set_size(layer_surface, width, mh / scale);
+		match();
+		redraw();
+	}
 	run();
 	cleanup();
 

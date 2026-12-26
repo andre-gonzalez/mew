@@ -14,8 +14,8 @@ INCS != $(PKG_CONFIG) --cflags $(PKGS)
 LIBS != $(PKG_CONFIG) --libs $(PKGS)
 
 MWCPPFLAGS = -D_POSIX_C_SOURCE=200809L -D_GNU_SOURCE -DVERSION=\"$(VERSION)\"
-MWCFLAGS   = -pedantic -Wall $(INCS) $(MWCPPFLAGS) $(CFLAGS)
-LDLIBS     = $(LIBS)
+MWCFLAGS   = -std=gnu17 -pedantic -Wall $(INCS) $(MWCPPFLAGS) $(CFLAGS)
+LDLIBS     = $(LIBS) -lm
 
 PROTO = wlr-layer-shell-unstable-v1-protocol.h xdg-activation-v1-protocol.h xdg-shell-protocol.h
 SRC = mew.c $(PROTO:.h=.c)
@@ -25,9 +25,6 @@ all: mew
 
 .c.o:
 	$(CC) -o $@ $(MWCFLAGS) -c $<
-
-config.h:
-	cp config.def.h $@
 
 $(OBJ): config.h $(PROTO)
 

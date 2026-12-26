@@ -3,15 +3,17 @@
 mew \- menu for wayland
 .SH SYNOPSIS
 .B mew
-.RB [ \-beivP ]
+.RB [ \-befisvFP ]
 .RB [ \-l
 .IR lines ]
 .RB [ \-o
 .IR output ]
 .RB [ \-p
 .IR prompt ]
-.RB [ \-f
+.RB [ \-fn
 .IR font ]
+.RB [ \-W
+.IR width ]
 .RB [ \-nb
 .IR color ]
 .RB [ \-nf
@@ -19,6 +21,14 @@ mew \- menu for wayland
 .RB [ \-sb
 .IR color ]
 .RB [ \-sf
+.IR color ]
+.RB [ \-nhb
+.IR color ]
+.RB [ \-nhf
+.IR color ]
+.RB [ \-shb
+.IR color ]
+.RB [ \-shf
 .IR color ]
 .P
 .BR mew-run " ..."
@@ -30,8 +40,8 @@ to stdout and mew terminates.  Entering text will narrow the items to those
 matching the tokens in the input.
 .P
 .B mew-run
-is a script that lists programs in the user's $PATH and runs the result with
-.BR mew\ -e .
+is a script that lists programs in the user's $PATH and runs the result in a new
+session.
 .SH OPTIONS
 .TP
 .B \-b
@@ -43,8 +53,17 @@ execute input or selection with
 accompanied by a xdg activation token in it's environment, subsequently
 passing focus to the application ran.
 .TP
+.B \-f
+open the menu before reading stdin, so that it receives the keys at once.
+.TP
 .B \-i
-matches menu items case insensitively.
+matches menu items case insensitively. This is the default.
+.TP
+.B \-s
+matches menu items case sensitively.
+.TP
+.B \-F
+matches the words of the input as substrings, and not as a fuzzy pattern.
 .TP
 .B \-P
 do not directly display the keyboard input, but instead replace it with asterisks.
@@ -59,8 +78,11 @@ mew is displayed on the output name supplied.
 .BI \-p " prompt"
 defines the prompt to be displayed to the left of the input field.
 .TP
-.BI \-f " font"
+.BI \-fn " font"
 defines the font.
+.TP
+.BI \-W " width"
+the menu is this wide, at the left side of the output.
 .TP
 .BI \-nb " color"
 defines the normal background color of the format:
@@ -77,6 +99,10 @@ defines the selected background color of the format:
 .BI \-sf " color"
 defines the selected foreground color of the format:
 .IR #RRGGBB[FF]
+.TP
+.BI \-nhb " color, " \-nhf " color, " \-shb " color, " \-shf " color"
+define the background and foreground colors of the matched characters in normal
+and selected items.
 .TP
 .B \-v
 prints version information to stdout, then exits.
