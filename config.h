@@ -3,7 +3,8 @@
 
 static int top              = 1;                       /* -b option; if 0, appear at bottom */
 static int fuzzy            = 1;                       /* -F option; if 0, use substring matching */
-static const char *fonts[]  = { "monospace:size=9" };  /* -fn option overrides fonts[0] */
+/* fcft makes this font larger than X11 does: 8.6 here is as wide as size 9 in dmenu */
+static const char *fonts[]  = { "monospace:size=8.6" }; /* -fn option overrides fonts[0] */
 static const int fontdpi    = 103;                     /* the same as in dwl and in X11 */
 static const char *prompt   = NULL;                    /* -p option; prompt to the left of input field */
 static uint32_t colors[][2] = {
